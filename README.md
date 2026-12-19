@@ -68,6 +68,17 @@ This means the tool survives game updates without hardcoded offsets.
 
    前往 **选项 > 语言**，选择任意语言。
 
+   To select a language automatically, run the unlocker with `--language`.
+   Supported values are `English`, `French`, `German`, `Spanish`, and
+   `Simplified Chinese` (aliases such as `en`, `fr`, `de`, `es`, `chs` and
+   `zh-cn` are also accepted). The game uses the new language after entering
+   or re-entering a map.
+
+   如需自动选择语言，可为解锁器添加 `--language`。支持 `English`、
+   `French`、`German`、`Spanish` 和 `Simplified Chinese`，也可使用 `en`、
+   `fr`、`de`、`es`、`chs`、`zh-cn` 等别名。工具会同时更新实际运行时
+   语言地址和游戏主选择值；进入或重新进入地图后生效。
+
 4. The tool exits automatically after applying the patches; they remain active until the game exits.
 
    修改应用后，本工具会自动退出；修改效果会持续到游戏退出。
@@ -79,7 +90,7 @@ Configure the Guild Wars 2 Steam launch options to:
 将《激战2》的 Steam 启动选项配置为：
 
 ```text
-"C:\path\to\gw2unlock.exe" %command%
+"C:\path\to\gw2unlock.exe" --language chs %command%
 ```
 
 The unlocker starts the original Guild Wars 2 command, waits for `Gw2-64.exe`, and applies the patches without leaving a separate `cmd.exe` window. A `--` separator is also supported:
@@ -87,7 +98,7 @@ The unlocker starts the original Guild Wars 2 command, waits for `Gw2-64.exe`, a
 解锁器会启动原始的《激战2》命令，等待 `Gw2-64.exe`，然后应用修改，不会额外留下单独的 `cmd.exe` 窗口。也支持使用 `--` 分隔符：
 
 ```text
-"C:\path\to\gw2unlock.exe" -- %command%
+"C:\path\to\gw2unlock.exe" --language chs -- %command%
 ```
 
 ### Python version / Python 版本
@@ -98,6 +109,7 @@ Requires Python 3.6+ and Windows. No third-party packages needed.
 
 ```text
 python gw2unlock.py
+python gw2unlock.py --language "Simplified Chinese"
 ```
 
 Administrator privileges are not required. If the game is not running, the tool waits for `Gw2-64.exe` to start. It exits after applying the patches.

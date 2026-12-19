@@ -12,12 +12,15 @@ How it works:
   3. Sets permitted language bitmasks to 0x3F (all six languages) and
      blocked bitmasks to 0x00. NOPs all instructions that write back to
      the blocked bitmask addresses so the game cannot re-block them.
+  4. When --language is supplied, resolves the active heap language object
+     from multiple pointer paths and updates both it and the main selection
+     value so the next map load uses the requested language.
 
 All patches are in-memory only. They do not modify any files on disk and
 must be re-applied each time the game is restarted.
 
 Requires: Windows, Python 3.6+, administrator privileges.
-Usage:    python gw2unlock.py
+Usage:    python gw2unlock.py [--language NAME] [--] [GAME COMMAND...]
 
 MIT License
 
@@ -42,6 +45,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+import argparse
 import ctypes as C
 import struct
 import subprocess
@@ -54,6 +58,56 @@ from ctypes import wintypes as W
 # ---------------------------------------------------------------------------
 
 PROCESS_ALL_ACCESS = 0x1F0FFF
+LANGUAGE_NAMES = {
+    0: "English",
+    2: "French",
+    3: "German",
+    4: "Spanish",
+    5: "Simplified Chinese",
+}
+LANGUAGE_ALIASES = {
+    "english": 0,
+    "en": 0,
+    "french": 2,
+    "fr": 2,
+    "german": 3,
+    "de": 3,
+    "spanish": 4,
+    "es": 4,
+    "simplified chinese": 5,
+    "simplifiedchinese": 5,
+    "chinese": 5,
+    "chs": 5,
+    "zh-chs": 5,
+    "zh-cn": 5,
+    "zh_cn": 5,
+}
+POINTER_PATHS = []
+
+_BASES_A = [
+    0x0268C1C0,
+    0x0268C798,
+    0x0268C8D0,
+    0x028BC940,
+    0x028D8050,
+]
+_TAILS_A = [
+    [0x18, 0x20, 0x50, 0x10, 0x324],
+    [0x00, 0x38, 0x50, 0x10, 0x324],
+    [0x38, 0x50, 0x10, 0x324],
+    [0x00, 0x18, 0x20, 0x50, 0x334],
+    [0x18, 0x20, 0x50, 0x334],
+    [0x00, 0x38, 0x50, 0x334],
+    [0x38, 0x50, 0x334],
+]
+POINTER_PATHS.extend((base, tail) for base in _BASES_A for tail in _TAILS_A)
+
+_TAILS_B = [
+    [0x58, 0x38, 0x50, 0x10, 0x324],
+    [0x58, 0x38, 0x50, 0x334],
+    [0x58, 0x00, 0x38, 0x50, 0x334],
+]
+POINTER_PATHS.extend((0x028BC938, tail) for tail in _TAILS_B)
 
 # ---------------------------------------------------------------------------
 # Win32 API handle
@@ -119,6 +173,53 @@ def r32(handle, address):
     """Read a 32-bit unsigned integer from process memory."""
     data = rmem(handle, address, 4)
     return struct.unpack("<I", data)[0] if len(data) == 4 else 0
+
+
+def read_u64(handle, address):
+    """Read one canonical user-mode pointer, or return 0 on failure."""
+    data = rmem(handle, address, 8)
+    if len(data) != 8:
+        return 0
+    value = struct.unpack("<Q", data)[0]
+    if not 0x10000 <= value < 0x0000800000000000:
+        return 0
+    return value
+
+
+def resolve_language_pointer(handle, base, base_rva, offsets):
+    """Resolve one candidate runtime language pointer path."""
+    address = read_u64(handle, base + base_rva)
+    if not address:
+        return 0
+    for offset in offsets[:-1]:
+        address = read_u64(handle, address + offset)
+        if not address:
+            return 0
+    address += offsets[-1]
+    value = rmem(handle, address, 4)
+    if len(value) != 4:
+        return 0
+    return address if struct.unpack("<I", value)[0] in LANGUAGE_NAMES else 0
+
+
+def find_runtime_language_address(handle, base):
+    """Resolve the current language address by consensus across pointer paths."""
+    votes = {}
+    for base_rva, offsets in POINTER_PATHS:
+        address = resolve_language_pointer(
+            handle, base, base_rva, offsets
+        )
+        if address:
+            votes[address] = votes.get(address, 0) + 1
+    if not votes:
+        return 0, 0, 0
+    address, vote_count = max(votes.items(), key=lambda item: item[1])
+    if vote_count < 2:
+        return 0, 0, 0
+    tied = sum(count == vote_count for count in votes.values())
+    if tied != 1:
+        return 0, 0, 0
+    return address, r32(handle, address), vote_count
 
 
 def wprot(handle, address, data):
@@ -195,6 +296,17 @@ def wait_for_game():
                 print(f"  Gw2-64.exe detected (PID {pid}).", flush=True)
                 return pid, base, module_size
         time.sleep(1)
+
+
+def wait_for_language_address(handle, pid, base):
+    """Wait until the game's runtime language object is initialized."""
+    print("  Waiting for the runtime language object...", flush=True)
+    while find_pid() == pid:
+        address, value, votes = find_runtime_language_address(handle, base)
+        if address:
+            return address, value, votes
+        time.sleep(0.5)
+    raise RuntimeError("game exited before the runtime language address was found")
 
 
 # ---------------------------------------------------------------------------
@@ -449,12 +561,35 @@ def find_rip_writes(handle, base, search_start, search_end, target_rva):
 # ---------------------------------------------------------------------------
 
 
-def requested_command():
-    """Return the optional command passed to this process."""
-    command = sys.argv[1:]
+def parse_language(value):
+    """Resolve a supported language name or alias to its game language ID."""
+    language_id = LANGUAGE_ALIASES.get(value.strip().lower())
+    if language_id is None:
+        supported = ", ".join(LANGUAGE_NAMES.values())
+        raise argparse.ArgumentTypeError(
+            f"unsupported language {value!r}; choose one of: {supported}"
+        )
+    return language_id
+
+
+def parse_options(argv=None):
+    """Parse unlocker options while preserving a wrapped Steam command."""
+    parser = argparse.ArgumentParser(
+        description="Unlock Guild Wars 2 languages."
+    )
+    parser.add_argument(
+        "--language",
+        type=parse_language,
+        metavar="NAME",
+        help=(
+            "select a runtime language after patching "
+            "(English, French, German, Spanish, Simplified Chinese)"
+        ),
+    )
+    args, command = parser.parse_known_args(argv)
     if command and command[0] == "--":
         command = command[1:]
-    return command
+    return args, command
 
 
 def launch_command(command):
@@ -467,7 +602,7 @@ def launch_command(command):
     return True
 
 
-def main():
+def main(argv=None):
     print()
     print("  GW2 Language Unlocker")
     print("  " + "=" * 40)
@@ -475,7 +610,7 @@ def main():
     print("  Re-run after each game restart.")
     print()
 
-    command = requested_command()
+    args, command = parse_options(argv)
     if command:
         print(f"  Starting: {subprocess.list2cmdline(command)}", flush=True)
         if not launch_command(command):
@@ -560,6 +695,45 @@ def main():
                 patched_nops += 1
     if patched_nops:
         print(f"    NOPed {patched_nops} blocked-bitmask write instruction(s)")
+
+    if args.language is not None:
+        try:
+            address, current, votes = wait_for_language_address(
+                hp, pid, base
+            )
+            print(
+                f"  Runtime language address: 0x{address:X} "
+                f"({votes} matching paths, {LANGUAGE_NAMES[current]})",
+                flush=True,
+            )
+            if current != args.language:
+                wprot(
+                    hp,
+                    address,
+                    struct.pack("<I", args.language),
+                )
+                selector_rva = max(permitted_rvas) + 8
+                wprot(
+                    hp,
+                    base + selector_rva,
+                    struct.pack("<I", args.language),
+                )
+                print(
+                    f"    Selected language: {LANGUAGE_NAMES[args.language]}"
+                    " (takes effect after entering/re-entering a map)",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"    Language already set to: "
+                    f"{LANGUAGE_NAMES[current]}",
+                    flush=True,
+                )
+        except KeyboardInterrupt:
+            print()
+            print("  Stopped while waiting for the runtime language.")
+        except RuntimeError as exc:
+            print(f"  ERROR: {exc}.")
 
     print("  Patches applied.")
     k32.CloseHandle(hp)
