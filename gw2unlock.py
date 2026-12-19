@@ -44,6 +44,7 @@ SOFTWARE.
 
 import ctypes as C
 import struct
+import time
 from ctypes import wintypes as W
 
 # ---------------------------------------------------------------------------
@@ -178,6 +179,20 @@ def get_base(pid):
             break
     k32.CloseHandle(snap)
     return 0, 0
+
+
+def wait_for_game():
+    """Wait until Gw2-64.exe and its main module are available."""
+    print("  Waiting for Gw2-64.exe to start...", flush=True)
+    print("  Press Ctrl+C to stop.", flush=True)
+    while True:
+        pid = find_pid()
+        if pid:
+            base, module_size = get_base(pid)
+            if base and module_size:
+                print(f"  Gw2-64.exe detected (PID {pid}).", flush=True)
+                return pid, base, module_size
+        time.sleep(1)
 
 
 # ---------------------------------------------------------------------------
@@ -442,14 +457,11 @@ def main():
 
     # -- Find process and module base --
 
-    pid = find_pid()
-    if not pid:
-        print("  ERROR: Gw2-64.exe not found. Is the game running?")
-        return
-
-    base, module_size = get_base(pid)
-    if not base:
-        print("  ERROR: Could not read module base address.")
+    try:
+        pid, base, module_size = wait_for_game()
+    except KeyboardInterrupt:
+        print()
+        print("  Stopped while waiting for Gw2-64.exe.")
         return
 
     hp = k32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
