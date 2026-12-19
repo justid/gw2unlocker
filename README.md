@@ -1,8 +1,8 @@
 # GW2 Language Unlocker
 
-Unlocks all 6 languages (English, Korean, French, German, Spanish, Simplified Chinese) on any Guild Wars 2 regional client and **persists your language choice across map transitions**.
+Unlocks all 6 languages (English, Korean, French, German, Spanish, Simplified Chinese) on any Guild Wars 2 regional client.
 
-Normally, each regional client only allows a subset of languages, and the server resets your language to the region's default during map loads. This tool removes both restrictions.
+Normally, each regional client only allows a subset of languages. This tool removes that restriction.
 
 ## How It Works
 
@@ -18,23 +18,11 @@ The tool patches the running process to:
 - **Set permitted masks to `0x3F`** (all 6 languages enabled)
 - **Clear blocked masks to `0x00`** and **NOP their writers** (prevents the server from re-blocking)
 
-### Language Persistence
-
-During map transitions, the server sends a command to reset the client's language to the region default (English on NA/EU). The tool prevents this using a **hardware debug breakpoint**:
-
-1. A **DR0 write-watchpoint** is set on the primary language variable (found dynamically at a fixed structural offset from the permitted bitmasks).
-2. When the server writes `0` (English) to this variable, the CPU triggers a debug exception **before the next instruction executes**.
-3. The tool's debug handler **overrides the CPU registers** (`ebx`, `edi`, `ecx`, `edx`) that carry the language ID through the setter function, replacing `0` with the player's chosen language.
-4. The setter function resumes and applies the **player's language** instead of English — including asset loading and UI refresh.
-
-This is fully synchronous (no polling delay) and does not modify any game code for language persistence.
-
 ### Dynamic Address Resolution
 
 All addresses are found dynamically:
 - `LanguageIsPermitted` is located via its assertion string reference in `.rdata`
 - Bitmask RVAs are extracted by parsing x86-64 machine code for RIP-relative memory operands
-- The language variable is at a fixed structural offset from the permitted bitmask array
 
 This means the tool survives game updates without hardcoded offsets.
 
@@ -45,8 +33,7 @@ This means the tool survives game updates without hardcoded offsets.
 1. Start Guild Wars 2 and log in normally.
 2. Run `gw2unlock.exe` (requests Administrator automatically).
 3. Go to **Options > Language** and select any language.
-4. **Keep the tool running** — it protects your language choice across map transitions.
-5. Close the tool when done playing (Ctrl+C or close the window).
+4. Close the tool; the applied patches remain active until the game exits.
 
 ### Python version
 
@@ -56,7 +43,7 @@ Requires Python 3.6+ and Windows. No third-party packages needed.
 python gw2unlock.py
 ```
 
-Must be run as Administrator. Keep it running while playing.
+Must be run as Administrator. The tool exits after applying the patches.
 
 ### Building from source
 
@@ -69,13 +56,11 @@ Must be run as Administrator. Keep it running while playing.
 ## Known Issues
 
 - **Korean may crash** — Korean content may not be served on NA/EU servers.
-- **Cannot switch to English** while the tool is running — writes of `0` (English) from the setter region are treated as server resets. Restart the game without the tool to switch back to English. Writes from other code paths are ignored (RIP check ensures only the setter region triggers overrides).
 - **In-memory only** — patches do not modify any files on disk. Re-run the tool each time you start the game.
-- The tool must stay running (it uses the Windows debug API to intercept language resets in real-time).
 
 ## Antivirus Warning
 
-The compiled exe may be flagged by antivirus software due to its use of debug APIs and process memory writes. There is no malicious behavior in the code — the full source is available for review. You can compile it yourself after reviewing, use the Python version instead, or choose not to use the tool at all.
+The compiled exe may be flagged by antivirus software due to its use of process memory writes. There is no malicious behavior in the code — the full source is available for review. You can compile it yourself after reviewing, use the Python version instead, or choose not to use the tool at all.
 
 ## Disclaimer
 

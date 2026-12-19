@@ -2,8 +2,7 @@
 """
 gw2unlock.py - GW2 Language Unlocker
 
-Unlocks all languages in Guild Wars 2 and preserves the player's language
-choice across map transitions using hardware breakpoints.
+Unlocks all languages in Guild Wars 2.
 
 How it works:
   1. Finds Gw2-64.exe and locates LanguageIsPermitted() by searching for
@@ -13,14 +12,6 @@ How it works:
   3. Sets permitted language bitmasks to 0x3F (all six languages) and
      blocked bitmasks to 0x00. NOPs all instructions that write back to
      the blocked bitmask addresses so the game cannot re-block them.
-  4. Attaches as a debugger with a hardware write-breakpoint (DR0) on the
-     primary language variable (located at max(permitted_rvas) + 8).
-  5. When the server resets the variable to 0 during a map transition,
-     the debugger catches the write, restores the variable, and overrides
-     the registers (ebx, edi unconditionally; ecx, edx only if <= 5) so
-     the function continues with the correct language.
-  6. When the player legitimately changes language (new non-zero value),
-     the script tracks the new choice.
 
 All patches are in-memory only. They do not modify any files on disk and
 must be re-applied each time the game is restarted.
@@ -53,7 +44,6 @@ SOFTWARE.
 
 import ctypes as C
 import struct
-import sys
 from ctypes import wintypes as W
 
 # ---------------------------------------------------------------------------
@@ -61,37 +51,6 @@ from ctypes import wintypes as W
 # ---------------------------------------------------------------------------
 
 PROCESS_ALL_ACCESS = 0x1F0FFF
-THREAD_ALL_ACCESS = 0x1F03FF
-CONTEXT_AMD64 = 0x100000  # CONTEXT_AMD64 base flag
-
-STATUS_BREAKPOINT = 0x80000003
-STATUS_SINGLE_STEP = 0x80000004
-DBG_CONTINUE = 0x10002
-DBG_EXCEPTION_NOT_HANDLED = 0x80010001
-
-# CONTEXT structure layout (AMD64) -- byte offsets into the 1232-byte buffer
-CONTEXT_SIZE = 1232
-CONTEXT_FLAGS_OFF = 0x30
-
-# Debug registers
-DR0_OFF = 0x48
-DR6_OFF = 0x68
-DR7_OFF = 0x70
-
-# General-purpose registers
-RAX_OFF = 0x78
-RCX_OFF = 0x80
-RDX_OFF = 0x88
-RBX_OFF = 0x90
-RSP_OFF = 0x98
-RBP_OFF = 0xA0
-RSI_OFF = 0xA8
-RDI_OFF = 0xB0
-R8_OFF = 0xB8
-RIP_OFF = 0xF8
-
-# Language names for display
-LANG_NAMES = {0: "en", 1: "ko", 2: "fr", 3: "de", 4: "es", 5: "chs"}
 
 # ---------------------------------------------------------------------------
 # Win32 API handle
@@ -121,20 +80,6 @@ class PROCESSENTRY32(C.Structure):
     ]
 
 
-class THREADENTRY32(C.Structure):
-    """Toolhelp32 thread entry."""
-
-    _fields_ = [
-        ("dwSize", W.DWORD),
-        ("cntUsage", W.DWORD),
-        ("th32ThreadID", W.DWORD),
-        ("th32OwnerProcessID", W.DWORD),
-        ("tpBasePri", C.c_long),
-        ("tpDeltaPri", C.c_long),
-        ("dwFlags", W.DWORD),
-    ]
-
-
 class MODULEENTRY32(C.Structure):
     """Toolhelp32 module entry."""
 
@@ -149,19 +94,6 @@ class MODULEENTRY32(C.Structure):
         ("hModule", C.c_void_p),
         ("szModule", C.c_char * 256),
         ("szExePath", C.c_char * 260),
-    ]
-
-
-class DEBUG_EVENT(C.Structure):
-    """Simplified DEBUG_EVENT -- we only inspect the first few fields."""
-
-    _fields_ = [
-        ("code", W.DWORD),
-        ("pid", W.DWORD),
-        ("tid", W.DWORD),
-        ("_pad", W.DWORD),
-        ("excCode", W.DWORD),
-        ("_rest", C.c_ubyte * 160),
     ]
 
 
@@ -246,24 +178,6 @@ def get_base(pid):
             break
     k32.CloseHandle(snap)
     return 0, 0
-
-
-def get_tids(pid):
-    """Return a list of thread IDs belonging to the given process."""
-    result = []
-    snap = k32.CreateToolhelp32Snapshot(4, 0)
-    entry = THREADENTRY32()
-    entry.dwSize = C.sizeof(entry)
-    if not k32.Thread32First(snap, C.byref(entry)):
-        k32.CloseHandle(snap)
-        return result
-    while True:
-        if entry.th32OwnerProcessID == pid:
-            result.append(entry.th32ThreadID)
-        if not k32.Thread32Next(snap, C.byref(entry)):
-            break
-    k32.CloseHandle(snap)
-    return result
 
 
 # ---------------------------------------------------------------------------
@@ -514,68 +428,6 @@ def find_rip_writes(handle, base, search_start, search_end, target_rva):
 
 
 # ---------------------------------------------------------------------------
-# Hardware breakpoint management (DR0 write watchpoint)
-# ---------------------------------------------------------------------------
-
-
-def set_wp(tid, address):
-    """Set a hardware write-watchpoint (DR0, 4-byte) on ``address`` for
-    thread ``tid``.
-
-    DR7 configuration:
-      - Bit 0:      local enable for DR0
-      - Bits 16-17: condition 01 (write-only)
-      - Bits 18-19: length 11 (4 bytes)
-    """
-    ht = k32.OpenThread(THREAD_ALL_ACCESS, False, tid)
-    if not ht:
-        return False
-
-    k32.SuspendThread(ht)
-    ctx = (C.c_ubyte * CONTEXT_SIZE)()
-    struct.pack_into("<I", ctx, CONTEXT_FLAGS_OFF, CONTEXT_AMD64 | 0x10)
-
-    if not k32.GetThreadContext(ht, C.byref(ctx)):
-        k32.ResumeThread(ht)
-        k32.CloseHandle(ht)
-        return False
-
-    # DR0 = watched address
-    struct.pack_into("<Q", ctx, DR0_OFF, address)
-
-    # DR7: local enable DR0, write condition, 4-byte length
-    dr7 = struct.unpack_from("<Q", ctx, DR7_OFF)[0]
-    dr7 = (dr7 & ~0xF0003) | 0xD0001
-    struct.pack_into("<Q", ctx, DR7_OFF, dr7)
-
-    k32.SetThreadContext(ht, C.byref(ctx))
-    k32.ResumeThread(ht)
-    k32.CloseHandle(ht)
-    return True
-
-
-def clear_wp(tid):
-    """Clear all hardware watchpoints for thread ``tid``."""
-    ht = k32.OpenThread(THREAD_ALL_ACCESS, False, tid)
-    if not ht:
-        return
-
-    k32.SuspendThread(ht)
-    ctx = (C.c_ubyte * CONTEXT_SIZE)()
-    struct.pack_into("<I", ctx, CONTEXT_FLAGS_OFF, CONTEXT_AMD64 | 0x10)
-
-    if k32.GetThreadContext(ht, C.byref(ctx)):
-        for i in range(4):
-            struct.pack_into("<Q", ctx, DR0_OFF + i * 8, 0)
-        struct.pack_into("<Q", ctx, DR6_OFF, 0)
-        struct.pack_into("<Q", ctx, DR7_OFF, 0)
-        k32.SetThreadContext(ht, C.byref(ctx))
-
-    k32.ResumeThread(ht)
-    k32.CloseHandle(ht)
-
-
-# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -625,12 +477,8 @@ def main():
     permitted_rvas, blocked_rvas = extract_bitmasks(
         hp, base, func_rva, module_size
     )
-    lang_rva = max(permitted_rvas) + 8
-    current_lang = r32(hp, base + lang_rva)
     print(f"  Permitted bitmask RVAs: {len(permitted_rvas)}")
     print(f"  Blocked bitmask RVAs:   {len(blocked_rvas)}")
-    lang_name = LANG_NAMES.get(current_lang, "?")
-    print(f"  Language variable: RVA 0x{lang_rva:08X} = {current_lang} ({lang_name})")
 
     # -- Apply unlock patches --
 
@@ -675,196 +523,7 @@ def main():
         print(f"    NOPed {patched_nops} blocked-bitmask write instruction(s)")
 
     print("  Patches applied.")
-
-    # -- Determine desired language --
-
-    desired = r32(hp, base + lang_rva)
-    print()
-    desired_name = LANG_NAMES.get(desired, "?")
-    print(f"  Current language: {desired} ({desired_name})")
-    if desired == 0:
-        print("  Select a non-English language in-game. The script will detect it.")
-
-    # -- Attach debugger --
-
-    print()
-    print("  Attaching debugger...")
     k32.CloseHandle(hp)
-
-    if not k32.DebugActiveProcess(pid):
-        print("  FAILED: Could not attach debugger (run as administrator).")
-        return
-
-    k32.DebugSetProcessKillOnExit(False)
-    hp = k32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
-    lang_va = base + lang_rva  # absolute virtual address of language variable
-
-    # -- Debug event loop --
-
-    ev = DEBUG_EVENT()
-    initialized = False
-    override_count = 0
-
-    try:
-        while True:
-            if not k32.WaitForDebugEvent(C.byref(ev), 3000):
-                continue
-
-            # --- Exception events (code 1) ---
-            if ev.code == 1:
-                exc = ev.excCode
-
-                # Initial breakpoint: set watchpoints on all threads
-                if exc == STATUS_BREAKPOINT and not initialized:
-                    initialized = True
-                    wp_count = 0
-                    for tid in get_tids(pid):
-                        if set_wp(tid, lang_va):
-                            wp_count += 1
-                    print(f"  Watchpoint set on {wp_count} thread(s).")
-                    print()
-                    print("  Language will be preserved across map transitions.")
-                    print("  Keep this window open. Press Ctrl+C to stop.")
-                    print()
-                    k32.ContinueDebugEvent(ev.pid, ev.tid, DBG_CONTINUE)
-                    continue
-
-                # Single-step exception: check if our watchpoint fired
-                if exc == STATUS_SINGLE_STEP and initialized:
-                    ht = k32.OpenThread(THREAD_ALL_ACCESS, False, ev.tid)
-                    if ht:
-                        ctx = (C.c_ubyte * CONTEXT_SIZE)()
-                        struct.pack_into(
-                            "<I", ctx, CONTEXT_FLAGS_OFF,
-                            CONTEXT_AMD64 | 0x1F,
-                        )
-                        k32.GetThreadContext(ht, C.byref(ctx))
-                        dr6 = struct.unpack_from("<Q", ctx, DR6_OFF)[0]
-
-                        if dr6 & 1:  # DR0 triggered
-                            val = r32(hp, base + lang_rva)
-
-                            if 0 < val <= 5 and val != desired:
-                                # Player changed language -- track new choice
-                                desired = val
-                                name = LANG_NAMES.get(desired, "?")
-                                print(f"  Language changed to: {desired} ({name})")
-
-                            elif val == 0 and desired > 0:
-                                # Only override if the write came from the
-                                # language setter region (near LanguageIsPermitted).
-                                # This avoids interfering with unrelated code
-                                # that might write to this address.
-                                rip = struct.unpack_from("<Q", ctx, RIP_OFF)[0]
-                                rip_rva = rip - base
-                                if abs(int(rip_rva) - int(func_rva)) > 0x2000:
-                                    # Write from outside setter -- ignore
-                                    struct.pack_into("<Q", ctx, DR6_OFF, 0)
-                                    k32.SetThreadContext(ht, C.byref(ctx))
-                                    k32.CloseHandle(ht)
-                                    k32.ContinueDebugEvent(
-                                        ev.pid, ev.tid, DBG_CONTINUE
-                                    )
-                                    continue
-
-                                # Server reset -- override registers to
-                                # preserve the language.
-                                #
-                                # The function is paused AFTER writing 0 to
-                                # the variable. Sub-function calls that
-                                # propagate the language happen NEXT. We
-                                # restore the variable and override registers
-                                # so those sub-functions receive the correct
-                                # language value.
-
-                                # Restore the language variable
-                                wprot(
-                                    hp, base + lang_rva,
-                                    struct.pack("<I", desired),
-                                )
-
-                                # Override ebx (primary variable writes)
-                                struct.pack_into("<Q", ctx, RBX_OFF, desired)
-
-                                # Override edi (secondary variable writes)
-                                struct.pack_into("<Q", ctx, RDI_OFF, desired)
-
-                                # Override ecx only if it looks like a
-                                # language ID (0-5), to avoid corrupting
-                                # pointer values in other contexts
-                                ecx = struct.unpack_from("<Q", ctx, RCX_OFF)[0]
-                                if ecx <= 5:
-                                    struct.pack_into("<Q", ctx, RCX_OFF, desired)
-
-                                # Override edx only if <= 5
-                                edx = struct.unpack_from("<Q", ctx, RDX_OFF)[0]
-                                if edx <= 5:
-                                    struct.pack_into("<Q", ctx, RDX_OFF, desired)
-
-                                # Clear DR6 and apply context
-                                struct.pack_into("<Q", ctx, DR6_OFF, 0)
-                                k32.SetThreadContext(ht, C.byref(ctx))
-
-                                override_count += 1
-                                if override_count <= 10:
-                                    name = LANG_NAMES.get(desired, "?")
-                                    print(
-                                        f"  [override #{override_count}]"
-                                        f" Restored language variable +"
-                                        f" registers -> {desired} ({name})"
-                                    )
-                                elif override_count == 11:
-                                    print(
-                                        "  [override]"
-                                        " (further messages suppressed)"
-                                    )
-
-                                k32.CloseHandle(ht)
-                                k32.ContinueDebugEvent(
-                                    ev.pid, ev.tid, DBG_CONTINUE
-                                )
-                                continue
-
-                        # Clear DR6 for any single-step we handled
-                        struct.pack_into("<Q", ctx, DR6_OFF, 0)
-                        k32.SetThreadContext(ht, C.byref(ctx))
-                        k32.CloseHandle(ht)
-
-                    k32.ContinueDebugEvent(ev.pid, ev.tid, DBG_CONTINUE)
-                    continue
-
-                # Unhandled exception -- pass to the game
-                k32.ContinueDebugEvent(
-                    ev.pid, ev.tid, DBG_EXCEPTION_NOT_HANDLED
-                )
-
-            # --- New thread (code 2): install watchpoint ---
-            elif ev.code == 2:
-                set_wp(ev.tid, lang_va)
-                k32.ContinueDebugEvent(ev.pid, ev.tid, DBG_CONTINUE)
-
-            # --- Process exit (code 5) ---
-            elif ev.code == 5:
-                print("  Game exited.")
-                k32.ContinueDebugEvent(ev.pid, ev.tid, DBG_CONTINUE)
-                break
-
-            # --- All other events ---
-            else:
-                k32.ContinueDebugEvent(ev.pid, ev.tid, DBG_CONTINUE)
-
-    except KeyboardInterrupt:
-        print()
-        print("  Interrupted by user.")
-
-    # -- Cleanup --
-
-    print(f"  Total overrides: {override_count}")
-    for tid in get_tids(pid):
-        clear_wp(tid)
-    k32.CloseHandle(hp)
-    k32.DebugActiveProcessStop(pid)
-    print("  Watchpoints cleared, debugger detached.")
     print()
 
 
