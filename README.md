@@ -60,26 +60,11 @@ Must be run as Administrator. Keep it running while playing.
 
 ### Building from source
 
-**MSVC (Visual Studio Developer Command Prompt, x64):**
-```
-rc gw2unlock.rc
-cl /EHsc /O2 gw2unlock.cpp gw2unlock.res /Fe:gw2unlock.exe
-```
-
-**MinGW-w64:**
-```
-g++ -O2 -o gw2unlock.exe gw2unlock.cpp
-```
-Note: MinGW builds won't auto-request admin. Run as Administrator manually.
-
 ## Files
 
 | File | Description |
 |------|-------------|
-| `gw2unlock.cpp` | C++ source (standalone, single file) |
 | `gw2unlock.py` | Python version (identical functionality) |
-| `gw2unlock.rc` | Resource file for embedding UAC manifest |
-| `gw2unlock.manifest` | UAC manifest (requests Administrator) |
 
 ## Known Issues
 
