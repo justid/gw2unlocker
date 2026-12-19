@@ -30,10 +30,24 @@ This means the tool survives game updates without hardcoded offsets.
 
 ### Pre-built executable (recommended)
 
-1. Run `gw2unlock.exe` (requests Administrator automatically). It can be started before Guild Wars 2 and will wait until the client opens.
+1. Run `gw2unlock.exe` as a normal user. It can be started before Guild Wars 2 and will wait until the client opens.
 2. Start Guild Wars 2 and log in normally.
 3. Go to **Options > Language** and select any language.
 4. The tool exits automatically after applying the patches; they remain active until the game exits.
+
+### Steam launch option
+
+Configure the Guild Wars 2 Steam launch options to:
+
+```text
+"C:\path\to\gw2unlock.exe" %command%
+```
+
+The unlocker starts the original Guild Wars 2 command, waits for `Gw2-64.exe`, and applies the patches without leaving a separate `cmd.exe` window. A `--` separator is also supported:
+
+```text
+"C:\path\to\gw2unlock.exe" -- %command%
+```
 
 ### Python version
 
@@ -43,9 +57,19 @@ Requires Python 3.6+ and Windows. No third-party packages needed.
 python gw2unlock.py
 ```
 
-Must be run as Administrator. If the game is not running, the tool waits for `Gw2-64.exe` to start. It exits after applying the patches.
+Administrator privileges are not required. If the game is not running, the tool waits for `Gw2-64.exe` to start. It exits after applying the patches.
+
+The Python version can also launch the game command directly:
+
+```text
+python gw2unlock.py "C:\path\to\Gw2-64.exe" -clientport 80
+```
 
 ### Building from source
+
+```text
+python -m PyInstaller --onefile --clean --noconfirm --name gw2unlock gw2unlock.py
+```
 
 ## Files
 

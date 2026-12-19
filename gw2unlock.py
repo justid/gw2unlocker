@@ -44,6 +44,8 @@ SOFTWARE.
 
 import ctypes as C
 import struct
+import subprocess
+import sys
 import time
 from ctypes import wintypes as W
 
@@ -447,6 +449,24 @@ def find_rip_writes(handle, base, search_start, search_end, target_rva):
 # ---------------------------------------------------------------------------
 
 
+def requested_command():
+    """Return the optional command passed to this process."""
+    command = sys.argv[1:]
+    if command and command[0] == "--":
+        command = command[1:]
+    return command
+
+
+def launch_command(command):
+    """Start the command without invoking a separate shell."""
+    try:
+        subprocess.Popen(command)
+    except OSError as exc:
+        print(f"  ERROR: Could not start requested command: {exc}")
+        return False
+    return True
+
+
 def main():
     print()
     print("  GW2 Language Unlocker")
@@ -454,6 +474,13 @@ def main():
     print("  All patches are in-memory only.")
     print("  Re-run after each game restart.")
     print()
+
+    command = requested_command()
+    if command:
+        print(f"  Starting: {subprocess.list2cmdline(command)}", flush=True)
+        if not launch_command(command):
+            return
+        print()
 
     # -- Find process and module base --
 
